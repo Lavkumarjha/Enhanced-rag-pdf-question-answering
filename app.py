@@ -1,63 +1,353 @@
-import streamlit as st
+import io
 import os
 import time
+from typing import List, Tuple
+
+import streamlit as st
 from dotenv import load_dotenv
-from langchain_groq import ChatGroq
-from langchain.text_splitter import RecursiveCharacterTextSplitter
-from langchain.chains.combine_documents import create_stuff_documents_chain
-from langchain_core.prompts import ChatPromptTemplate
-from langchain.chains import create_retrieval_chain
 from langchain_community.vectorstores import FAISS
-from langchain_community.document_loaders import PyPDFDirectoryLoader
-from langchain_google_genai import GoogleGenerativeAIEmbeddings
+from langchain_core.documents import Document
+from langchain_core.prompts import ChatPromptTemplate
+from langchain_groq import ChatGroq
+from langchain_huggingface import HuggingFaceEmbeddings
+from langchain_text_splitters import RecursiveCharacterTextSplitter
+from pypdf import PdfReader
 
+# Load environment variables from .env file
 load_dotenv()
-groq_api_key = os.getenv('API_KEY')
-os.environ["GOOGLE_API_KEY"] = os.getenv("GOOGLE_API_KEY")
 
-st.set_page_config(page_title="Document Question Answering System", layout="wide")
-st.title("Document Question Answering System")
-st.caption("Initially Ingest the Data into Vector Store and then ask questions.")
+EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+DEFAULT_GROQ_MODEL = os.getenv("GROQ_MODEL", "llama-3.1-8b-instant")
+CHUNK_SIZE = 1000
+CHUNK_OVERLAP = 200
+TOP_K_RESULTS = 4
 
-llm = ChatGroq(groq_api_key=groq_api_key, model_name="Llama3-8b-8192")
+SYSTEM_PROMPT = """You are a helpful document question-answering assistant.
+Answer the user's question using ONLY the provided context from the uploaded PDF documents.
+Do not use any outside knowledge or make assumptions beyond what is written in the context.
+If the answer is not explicitly present in the context, respond with:
+"I could not find the answer to that question in the uploaded documents."
+Keep your answer clear, accurate, and concise.
 
-prompt_template = """
-Answer the questions based on the provided context only.
-Please provide the most accurate response based on the question
 <context>
 {context}
-<context>
-Questions:{input}
-"""
+</context>"""
 
-prompt = ChatPromptTemplate.from_template(prompt_template)
 
-def vector_embedding():
-    if "vectors" not in st.session_state:
-        st.session_state.embeddings = GoogleGenerativeAIEmbeddings(model="models/embedding-001")
-        loader = PyPDFDirectoryLoader("./Artifacts")
-        docs = loader.load()
-        text_splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200)
-        final_documents = text_splitter.split_documents(docs[:20])
-        st.session_state.vectors = FAISS.from_documents(final_documents, st.session_state.embeddings)
-
-prompt1 = st.text_input("Enter Your Question From Documents")
-
-if st.button("Ingest the Data into Vector Store"):
-    vector_embedding()
-    st.write("Data is Ingested in vector store database. You can now ask questions.")
-
-if prompt1:
+def get_groq_api_key() -> str:
+    """Read the Groq API key from environment variables or Streamlit secrets."""
+    api_key = (os.getenv("GROQ_API_KEY") or os.getenv("API_KEY") or "").strip()
+    if api_key:
+        return api_key
     try:
-        if "vectors" in st.session_state:
-            document_chain = create_stuff_documents_chain(llm, prompt)
-            retriever = st.session_state.vectors.as_retriever()
-            retrieval_chain = create_retrieval_chain(retriever, document_chain)
-            start = time.process_time()
-            response = retrieval_chain.invoke({'input': prompt1})
-            st.write(f"Response time: {time.process_time() - start} seconds")
-            st.write(response['answer'])
-    except:
-        st.write("Please Ingest Data First. Click on the button - Ingest the Data into Vector Store")
+        return str(st.secrets.get("GROQ_API_KEY", "")).strip()
+    except Exception:
+        return ""
 
 
+@st.cache_resource(show_spinner=False)
+def load_embeddings() -> HuggingFaceEmbeddings:
+    """Load and cache the Hugging Face sentence-transformer embedding model."""
+    return HuggingFaceEmbeddings(
+        model_name=EMBEDDING_MODEL_NAME,
+        model_kwargs={"device": "cpu"},
+        encode_kwargs={"normalize_embeddings": True},
+    )
+
+
+def extract_pdf_documents(uploaded_files) -> Tuple[List[Document], List[str]]:
+    """Extract text page by page from uploaded PDF files into LangChain Documents."""
+    documents: List[Document] = []
+    warnings: List[str] = []
+
+    for uploaded_file in uploaded_files:
+        try:
+            pdf_bytes = io.BytesIO(uploaded_file.getvalue())
+            reader = PdfReader(pdf_bytes)
+
+            if reader.is_encrypted:
+                warnings.append(f"'{uploaded_file.name}' is password-protected and was skipped.")
+                continue
+
+            extracted_pages = 0
+            for page_index, page in enumerate(reader.pages):
+                text = (page.extract_text() or "").strip()
+                if text:
+                    documents.append(
+                        Document(
+                            page_content=text,
+                            metadata={
+                                "source": uploaded_file.name,
+                                "page": page_index + 1,
+                            },
+                        )
+                    )
+                    extracted_pages += 1
+
+            if extracted_pages == 0:
+                warnings.append(
+                    f"No extractable text found in '{uploaded_file.name}' (it may be a scanned/image PDF)."
+                )
+        except Exception as exc:
+            warnings.append(f"Could not read '{uploaded_file.name}': {exc}")
+
+    return documents, warnings
+
+
+def build_vector_store(
+    documents: List[Document], embeddings: HuggingFaceEmbeddings
+) -> Tuple[FAISS, int]:
+    """Split documents into chunks and index them in a FAISS vector store."""
+    text_splitter = RecursiveCharacterTextSplitter(
+        chunk_size=CHUNK_SIZE,
+        chunk_overlap=CHUNK_OVERLAP,
+        separators=["\n\n", "\n", ". ", " ", ""],
+    )
+    chunks = text_splitter.split_documents(documents)
+    vector_store = FAISS.from_documents(chunks, embeddings)
+    return vector_store, len(chunks)
+
+
+def format_context(docs: List[Document]) -> str:
+    """Format retrieved chunks with filename and page metadata for the LLM prompt."""
+    formatted_chunks = []
+    for doc in docs:
+        source = doc.metadata.get("source", "Unknown file")
+        page = doc.metadata.get("page", "?")
+        formatted_chunks.append(f"[Source: {source} | Page {page}]\n{doc.page_content}")
+    return "\n\n---\n\n".join(formatted_chunks)
+
+
+def extract_unique_sources(docs: List[Document]) -> List[Tuple[str, str]]:
+    """Return unique (filename, page) pairs in order of retrieval."""
+    seen = set()
+    unique_sources: List[Tuple[str, str]] = []
+    for doc in docs:
+        source = str(doc.metadata.get("source", "Unknown file"))
+        page = str(doc.metadata.get("page", "?"))
+        key = (source, page)
+        if key not in seen:
+            seen.add(key)
+            unique_sources.append(key)
+    return unique_sources
+
+
+def answer_question(
+    question: str, vector_store: FAISS, groq_api_key: str
+) -> Tuple[str, List[Document], float]:
+    """Retrieve relevant chunks from FAISS and generate a grounded answer via Groq."""
+    start_time = time.perf_counter()
+
+    retriever = vector_store.as_retriever(
+        search_type="similarity",
+        search_kwargs={"k": TOP_K_RESULTS},
+    )
+    retrieved_docs = retriever.invoke(question)
+
+    if not retrieved_docs:
+        elapsed = time.perf_counter() - start_time
+        return (
+            "I could not find the answer to that question in the uploaded documents.",
+            [],
+            elapsed,
+        )
+
+    prompt = ChatPromptTemplate.from_messages(
+        [
+            ("system", SYSTEM_PROMPT),
+            ("human", "{question}"),
+        ]
+    )
+
+    llm = ChatGroq(
+        api_key=groq_api_key,
+        model=DEFAULT_GROQ_MODEL,
+        temperature=0,
+    )
+
+    chain = prompt | llm
+    response = chain.invoke(
+        {
+            "context": format_context(retrieved_docs),
+            "question": question,
+        }
+    )
+
+    elapsed = time.perf_counter() - start_time
+    return response.content, retrieved_docs, elapsed
+
+
+def render_sources(docs: List[Document]) -> None:
+    """Display source PDF filenames, page numbers, and retrieved excerpts."""
+    if not docs:
+        return
+
+    unique_sources = extract_unique_sources(docs)
+    source_labels = [f"`{name}` (Page {page})" for name, page in unique_sources]
+    st.markdown("**Sources:** " + ", ".join(source_labels))
+
+    with st.expander("View retrieved source excerpts"):
+        for idx, doc in enumerate(docs, start=1):
+            source = doc.metadata.get("source", "Unknown file")
+            page = doc.metadata.get("page", "?")
+            st.markdown(f"**{idx}. {source} — Page {page}**")
+            st.caption(doc.page_content)
+
+
+def init_session_state() -> None:
+    """Initialize required keys in Streamlit session state."""
+    if "vector_store" not in st.session_state:
+        st.session_state.vector_store = None
+    if "indexed_files" not in st.session_state:
+        st.session_state.indexed_files = []
+    if "doc_stats" not in st.session_state:
+        st.session_state.doc_stats = {"pages": 0, "chunks": 0}
+    if "chat_history" not in st.session_state:
+        st.session_state.chat_history = []
+
+
+def main() -> None:
+    """Run the Streamlit PDF Question Answering application."""
+    st.set_page_config(
+        page_title="PDF Question Answering System (RAG)",
+        page_icon="📄",
+        layout="wide",
+    )
+    init_session_state()
+
+    st.title("📄 PDF Question Answering System")
+    st.caption(
+        "Upload multiple PDFs, index them locally with Hugging Face & FAISS, "
+        "and ask grounded questions powered by Groq."
+    )
+
+    groq_api_key = get_groq_api_key()
+
+    with st.sidebar:
+        st.header("Document Setup")
+
+        if not groq_api_key:
+            st.error(
+                "Missing `GROQ_API_KEY`. Add it to your `.env` file "
+                "(see `.env.example`) and restart the app."
+            )
+        else:
+            st.success("Groq API key detected.")
+
+        uploaded_files = st.file_uploader(
+            "Upload one or more PDF files",
+            type=["pdf"],
+            accept_multiple_files=True,
+        )
+
+        process_clicked = st.button(
+            "Process Documents",
+            type="primary",
+            use_container_width=True,
+            disabled=not uploaded_files,
+        )
+
+        if process_clicked and uploaded_files:
+            with st.spinner("Extracting text, generating embeddings, and building FAISS index..."):
+                documents, warnings = extract_pdf_documents(uploaded_files)
+
+                for warning in warnings:
+                    st.warning(warning)
+
+                if not documents:
+                    st.error("No text could be extracted from the uploaded PDFs.")
+                else:
+                    try:
+                        embeddings = load_embeddings()
+                        vector_store, chunk_count = build_vector_store(documents, embeddings)
+                        st.session_state.vector_store = vector_store
+                        st.session_state.indexed_files = [
+                            f.name for f in uploaded_files
+                        ]
+                        st.session_state.doc_stats = {
+                            "pages": len(documents),
+                            "chunks": chunk_count,
+                        }
+                        st.session_state.chat_history = []
+                        st.success(
+                            f"Indexed {len(documents)} page(s) into {chunk_count} chunks!"
+                        )
+                    except Exception as exc:
+                        st.error(f"Failed to index documents: {exc}")
+
+        if st.session_state.vector_store is not None:
+            st.divider()
+            st.subheader("Indexed Knowledge Base")
+            stats = st.session_state.doc_stats
+            st.write(
+                f"**Files:** {len(st.session_state.indexed_files)} | "
+                f"**Pages:** {stats['pages']} | "
+                f"**Chunks:** {stats['chunks']}"
+            )
+            for filename in st.session_state.indexed_files:
+                st.markdown(f"- `{filename}`")
+
+            if st.session_state.chat_history and st.button(
+                "Clear Chat History", use_container_width=True
+            ):
+                st.session_state.chat_history = []
+                st.rerun()
+
+    if st.session_state.vector_store is None:
+        st.info(
+            "Upload one or more PDF files in the sidebar and click **Process Documents** to begin."
+        )
+        return
+
+    for message in st.session_state.chat_history:
+        with st.chat_message(message["role"]):
+            st.markdown(message["content"])
+            if message["role"] == "assistant":
+                if "elapsed" in message:
+                    st.caption(f"Response time: {message['elapsed']:.2f}s")
+                render_sources(message.get("sources", []))
+
+    question = st.chat_input("Ask a question based on your uploaded PDFs...")
+
+    if question:
+        st.session_state.chat_history.append({"role": "user", "content": question})
+        with st.chat_message("user"):
+            st.markdown(question)
+
+        if not groq_api_key:
+            error_msg = (
+                "Cannot generate an answer because `GROQ_API_KEY` is not set in `.env`."
+            )
+            with st.chat_message("assistant"):
+                st.error(error_msg)
+            return
+
+        with st.chat_message("assistant"):
+            with st.spinner("Searching documents and generating answer..."):
+                try:
+                    answer, retrieved_docs, elapsed = answer_question(
+                        question=question,
+                        vector_store=st.session_state.vector_store,
+                        groq_api_key=groq_api_key,
+                    )
+                    st.markdown(answer)
+                    st.caption(f"Response time: {elapsed:.2f}s")
+                    render_sources(retrieved_docs)
+
+                    st.session_state.chat_history.append(
+                        {
+                            "role": "assistant",
+                            "content": answer,
+                            "elapsed": elapsed,
+                            "sources": retrieved_docs,
+                        }
+                    )
+                except Exception as exc:
+                    st.error(
+                        f"Error generating answer from Groq API: {exc}. "
+                        "Please verify your GROQ_API_KEY and internet connection."
+                    )
+
+
+if __name__ == "__main__":
+    main()

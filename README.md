@@ -14,115 +14,130 @@ Connect with me on social media and explore my work:
 
 ## About The Project
 
+The **PDF Question Answering System** is a Retrieval-Augmented Generation (RAG) web application built with **Streamlit**, **LangChain**, **Hugging Face**, **FAISS**, and the **Groq API**. Users can upload multiple PDF documents, index their contents into a local FAISS vector database using `sentence-transformers` embeddings, and ask natural-language questions whose answers are strictly grounded in the uploaded documents—complete with **source PDF filenames and page numbers**.
 
-The Document Question Answering System is a sophisticated tool designed to streamline information retrieval from vast document collections. Built on a foundation of advanced natural language processing techniques, the system features a user-friendly interface powered by Streamlit. Leveraging the LangChain framework and Google Generative AI, it ingests documents, converts them into vector embeddings, and employs the Retrieval augmentation generation(RAG) architecture for accurate question answering. Users can input queries through the intuitive interface, with the system retrieving precise answers based on the document context. With its efficiency, accuracy, and scalability, the system finds applications in research, knowledge management, education, and customer support, representing a significant advancement in information access technology.
+### Key Features
 
-## Library Requirements
+- **Multi-PDF Upload**: Upload and index one or more PDF files directly from the Streamlit sidebar.
+- **Page-Aware Text Extraction**: Extracts text page by page using `pypdf` while preserving filename and page-number metadata.
+- **Semantic Chunking & Vector Search**: Splits text with `RecursiveCharacterTextSplitter`, generates local embeddings with `sentence-transformers/all-MiniLM-L6-v2`, and performs similarity search using `FAISS`.
+- **Grounded Groq Inference**: Uses `ChatGroq` (`llama-3.1-8b-instant` by default) with a strict context-only prompt so answers rely solely on uploaded PDFs.
+- **Source Citations**: Displays the exact PDF filenames, page numbers, and retrieved excerpts alongside each answer.
+- **Clean Error Handling & Feedback**: Includes loading spinners, API key validation, and clear warnings for encrypted or image-only PDFs.
 
- - faiss-cpu
- - langchain-groq
- - PyPDF2
- - langchain_google_genai
- - langchain
- - streamlit
- - python-dotenv
+## Tech Stack
+
+- **Frontend / UI**: Streamlit
+- **Orchestration**: LangChain (`langchain-core`, `langchain-community`, `langchain-text-splitters`)
+- **PDF Parsing**: PyPDF (`pypdf`)
+- **Embeddings**: Hugging Face (`langchain-huggingface`, `sentence-transformers/all-MiniLM-L6-v2`)
+- **Vector Store**: FAISS (`faiss-cpu`)
+- **LLM Inference**: Groq API (`langchain-groq`)
+- **Environment Management**: `python-dotenv`
+
+## Project Structure
+
+```text
+.
+├── Artifacts/              # Sample PDF assets
+├── .env.example            # Environment variable template
+├── .gitignore
+├── app.py                  # Streamlit RAG application
+├── LICENSE                 # GNU GPL v3.0 License
+├── README.md
+└── requirements.txt        # Python dependencies
+```
 
 ## Getting Started
 
-This will help you understand how you may give instructions on setting up your project locally.
-To get a local copy up and running follow these simple example steps.
+Follow these steps to run the project locally.
 
-## Installation Steps
+### 1. Clone the Repository
 
-### Option 1: Installation from GitHub
+```bash
+git clone https://github.com/KalyanMurapaka45/Question-Answering-System-using-RAG.git
+cd Question-Answering-System-using-RAG
+```
 
-Follow these steps to install and set up the project directly from the GitHub repository:
+### 2. Create and Activate a Virtual Environment (Recommended)
 
-1. **Clone the Repository**
-   - Open your terminal or command prompt.
-   - Navigate to the directory where you want to install the project.
-   - Run the following command to clone the GitHub repository:
+Using `venv`:
+
+```bash
+python -m venv .venv
+```
+
+Activate it:
+- **Windows (PowerShell):**
+  ```powershell
+  .venv\Scripts\Activate.ps1
+  ```
+- **macOS / Linux:**
+  ```bash
+  source .venv/bin/activate
+  ```
+
+### 3. Install Dependencies
+
+```bash
+pip install -r requirements.txt
+```
+
+### 4. Configure the Groq API Key
+
+1. Create a free API key from [Groq Console](https://console.groq.com/keys).
+2. Copy `.env.example` to `.env`:
+   - **Windows (PowerShell):**
+     ```powershell
+     Copy-Item .env.example .env
      ```
-     git clone https://github.com/KalyanMurapaka45/Question-Answering-System-using-RAG.git
+   - **macOS / Linux:**
+     ```bash
+     cp .env.example .env
      ```
+3. Open `.env` and replace the placeholder with your actual key:
+   ```dotenv
+   GROQ_API_KEY=your_groq_api_key_here
+   ```
+   *(Optional)* You can also set `GROQ_MODEL=llama-3.3-70b-versatile` in `.env` if you want to override the default `llama-3.1-8b-instant` model.
 
-2. **Create a Virtual Environment** (Optional but recommended)
-   - It's a good practice to create a virtual environment to manage project dependencies. Run the following command:
-     ```
-     conda create -p <Environment_Name> python==<python version> -y
-     ```
+> **Note:** Never commit your `.env` file or hardcode API keys in source code.
 
-3. **Activate the Virtual Environment** (Optional)
-   - Activate the virtual environment based on your operating system:
-       ```
-       conda activate <Environment_Name>/
-       ```
+### 5. Run the Application
 
-4. **Install Dependencies**
-   - Navigate to the project directory:
-     ```
-     cd [project_directory]
-     ```
-   - Run the following command to install project dependencies:
-     ```
-     pip install -r requirements.txt
-     ```
+```bash
+streamlit run app.py
+```
 
-5. **Run the Project**
-   - Start the project by running the appropriate command.
-     ```
-     streamlit run app.py
-     ```
+Open the local URL shown in your terminal (typically `http://localhost:8501`), upload one or more PDFs in the sidebar, click **Process Documents**, and start asking questions.
 
-6. **Access the Project**
-   - Open a web browser or the appropriate client to access the project.
+### Deploying on Streamlit Community Cloud (Linux)
 
-
-## API Key Setup
-
-To use this project, you need an API key from Google Gemini Large Language Model and Groq. Follow these steps to obtain and set up your API key:
-
-1. **Get API Key:**
-   - Visit the Provided Links [Groq API](https://console.groq.com/keys) and [Google API](https://aistudio.google.com/app/apikey).
-   - Follow the instructions to create an account and obtain your API key.
-
-2. **Set Up API Key:**
-   - Create a file named `.env` in the project root.
-   - Add your API key to the `.env` file:
-     ```dotenv
-     API_KEY=your_api_key_here
-     ```
-
-   **Note:** Keep your API key confidential. Do not share it publicly or expose it in your code.<br>
-
+- Compatible with **Python 3.11** and **Python 3.12** on Linux (including Streamlit Community Cloud).
+- Set the main file path to `app.py` and add `GROQ_API_KEY = "your_groq_api_key_here"` under **App Settings -> Secrets** (or as an environment variable).
 
 ## Contributing
 
 Contributions are what make the open-source community such an amazing place to learn, inspire, and create. Any contributions you make are **greatly appreciated**.
 
-• **Report bugs**: If you encounter any bugs, please let us know. Open up an issue and let us know the problem.
-
-• **Contribute code**: If you are a developer and want to contribute, follow the instructions below to get started!
-
-1. Fork the Project
-2. Create your Feature Branch
-3. Commit your Changes
-4. Push to the Branch
-5. Open a Pull Request
-
-• **Suggestions**: If you don't want to code but have some awesome ideas, open up an issue explaining some updates or improvements you would like to see!
+- **Report bugs**: If you encounter any bugs, please open an issue describing the problem.
+- **Contribute code**:
+  1. Fork the Project
+  2. Create your Feature Branch
+  3. Commit your Changes
+  4. Push to the Branch
+  5. Open a Pull Request
+- **Suggestions**: Open an issue explaining any updates or improvements you would like to see.
 
 #### Don't forget to give the project a star! Thanks again!
 
 ## License
 
-This project is licensed under the [Open Source Initiative (OSI)](https://opensource.org/) approved GNU General Public License v3.0 License - see the [LICENSE.txt](LICENSE.txt) file for details.<br>
-
+This project is licensed under the [Open Source Initiative (OSI)](https://opensource.org/) approved GNU General Public License v3.0 License - see the [LICENSE](LICENSE) file for details.
 
 ## Contact Details
 
-Hema Kalyan Murapaka - [kalyanmurapaka274@gmail.com](kalyanmurapaka274@gmail.com)<br>
-
+Hema Kalyan Murapaka - [kalyanmurapaka274@gmail.com](mailto:kalyanmurapaka274@gmail.com)
 
 ## Acknowledgements
 
